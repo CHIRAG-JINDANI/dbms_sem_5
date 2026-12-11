@@ -108,9 +108,13 @@ except Error as e:
 if page == "Dashboard":
     st.title("Dashboard")
 
+    # KPI queries (COUNT / SUM aggregates). safe_fetch returns the error text instead of
+    # crashing, so a restricted DB user sees a warning.
     cust_df, e1 = safe_fetch("SELECT COUNT(*) AS cnt FROM customer")
     acc_df, e2 = safe_fetch("SELECT COUNT(*) AS cnt FROM account WHERE status = 'Active'")
-    bal_df, e3 = safe_fetch("SELECT COALESCE(SUM(balance), 0) AS total FROM account")
+    # Sum only Active accounts so this card agrees with the branch chart below (v_branch_summary
+    # also counts Active accounts only).
+    bal_df, e3 = safe_fetch("SELECT COALESCE(SUM(balance), 0) AS total FROM account WHERE status = 'Active'")
     loan_df, e4 = safe_fetch("SELECT COUNT(*) AS cnt FROM loan WHERE status = 'Approved'")
 
     if any([e1, e2, e3, e4]):
@@ -118,12 +122,14 @@ if page == "Dashboard":
             f"Some dashboard metrics are restricted for user `{user}`: {e1 or e2 or e3 or e4}"
         )
     else:
+        # One card per KPI.
         c1, c2, c3, c4 = st.columns(4)
         c1.metric("Total Customers", int(cust_df.iat[0, 0]))
         c2.metric("Active Accounts", int(acc_df.iat[0, 0]))
-        c3.metric("Total Deposits Held", f"₹{float(bal_df.iat[0, 0]):,.2f}")
+        c3.metric("Total Active Balance", f"₹{float(bal_df.iat[0, 0]):,.2f}")
         c4.metric("Approved Loans", int(loan_df.iat[0, 0]))
 
+    # Left: balance per branch from the view v_branch_summary. Right: the 8 newest ledger rows.
     col_left, col_right = st.columns([3, 2])
     with col_left:
         st.subheader("Total Active Balance by Branch")
@@ -153,6 +159,8 @@ if page == "Dashboard":
 elif page == "Customers":
     st.title("Customers")
 
+    # Search box: one parameterized LIKE query over name, city, phone and PAN (%s placeholders
+    # also prevent SQL injection).
     search_q = st.text_input(
         "Search customers (by name, city, phone, or PAN)", placeholder="e.g., Aarav, Pune, ABCPS..."
     ).strip()
@@ -177,6 +185,8 @@ elif page == "Customers":
     else:
         st.dataframe(cust_table, width="stretch", hide_index=True)
 
+    # CRUD tabs: INSERT (add), UPDATE (edit) and DELETE. Foreign keys are ON DELETE RESTRICT, so
+    # a customer who still owns accounts or loans cannot be deleted.
     tab_add, tab_edit, tab_del = st.tabs(
         ["Add Customer", "Update Customer", "Delete Customer"]
     )
@@ -255,6 +265,8 @@ elif page == "Customers":
 elif page == "Accounts":
     st.title("Accounts")
 
+    # The account list comes from the view v_customer_accounts (customer + account + branch
+    # JOIN), optionally filtered by status.
     status_filter = st.selectbox("Filter by Status", ["All", "Active", "Frozen", "Closed"])
     if status_filter == "All":
         acc_table, err = safe_fetch("SELECT * FROM v_customer_accounts ORDER BY account_no")
@@ -271,6 +283,8 @@ elif page == "Accounts":
 
     col1, col2 = st.columns(2)
     with col1:
+        # Open a new account (INSERT into account). It starts with a zero balance and is funded
+        # through a deposit.
         st.subheader("Open a New Account")
         cust_list, c_err = safe_fetch("SELECT customer_id, first_name, last_name FROM customer ORDER BY customer_id")
         branch_list, b_err = safe_fetch("SELECT branch_id, branch_name, city FROM branch ORDER BY branch_id")
@@ -293,6 +307,8 @@ elif page == "Accounts":
                     show_result(ok, msg, "Account opened with ₹0.00 balance. Use Transactions > Deposit to fund it.")
 
     with col2:
+        # Freeze or close an account (UPDATE account.status). The trigger then blocks
+        # transactions on accounts that are not Active.
         st.subheader("Update Account Status")
         all_acc, a_err = safe_fetch("SELECT account_no, customer, status, balance FROM v_customer_accounts ORDER BY account_no")
         if a_err or all_acc.empty:
@@ -317,6 +333,8 @@ elif page == "Accounts":
 elif page == "Transactions":
     st.title("Transactions")
 
+    # Build the account dropdown from the view so users pick an account instead of typing a
+    # number.
     acc_df, acc_err = safe_fetch(
         "SELECT account_no, customer, account_type, balance, status "
         "FROM v_customer_accounts ORDER BY account_no"
@@ -328,6 +346,8 @@ elif page == "Transactions":
             for r in acc_df.itertuples()
         }
 
+    # Helper: dropdown of accounts, with a number box as a fallback if the list cannot be
+    # loaded.
     def account_picker(label, key, default_idx=0):
         if acc_options:
             labels = list(acc_options)
@@ -336,6 +356,8 @@ elif page == "Transactions":
             return acc_options[choice]
         return int(st.number_input(label, min_value=100001, step=1, key=key, value=100001 + default_idx))
 
+    # All three tabs call stored procedures, so the triggers (overdraft check, balance update,
+    # audit log) always run.
     tab1, tab2, tab3 = st.tabs(["Deposit", "Withdraw", "Transfer"])
 
     with tab1:
@@ -368,6 +390,8 @@ elif page == "Transactions":
             t_to = account_picker("To Account", "t_to", 1)
         t_amt = st.number_input("Transfer Amount (₹)", min_value=1.0, value=500.0, step=100.0, key="t_amt")
         if st.button("Transfer", type="primary"):
+            # sp_transfer runs as one ACID transaction: debit and credit together, or ROLLBACK
+            # if any step fails.
             ok, msg = execute("sp_transfer", (t_from, t_to, t_amt), proc=True)
             show_result(
                 ok,
@@ -391,6 +415,8 @@ elif page == "Transactions":
 # ---------- 5. Statement ----------
 elif page == "Statement":
     st.title("Account Statement")
+    # Statement: account details come from v_customer_accounts, the history from
+    # v_account_statement.
     acc_no = int(st.number_input("Account Number", min_value=1, step=1, value=100001))
 
     acct_df, err = safe_fetch(
@@ -427,6 +453,8 @@ elif page == "Statement":
 elif page == "Loans":
     st.title("Loans & EMI Calculator")
 
+    # Loan tabs: view approved loans (v_active_loans), manage status, apply, record repayments,
+    # and the EMI calculator.
     tab_active, tab_all, tab_apply, tab_repay, tab_emi = st.tabs(
         ["Active Loans (View)", "All Loans & Status", "Apply for Loan", "Record Repayment", "EMI Calculator"]
     )
@@ -461,6 +489,7 @@ elif page == "Loans":
                         }
                         l_sel = st.selectbox("Select Loan", list(loan_map))
                         new_l_status = st.selectbox("Update Status To", ["Approved", "Rejected", "Closed", "Pending"])
+                        # UPDATE: move a loan between Pending, Approved, Rejected and Closed.
                         if st.form_submit_button("Update Loan Status"):
                             ok, msg = execute(
                                 "UPDATE loan SET status=%s WHERE loan_id=%s",
@@ -478,6 +507,8 @@ elif page == "Loans":
                             for r in rej_df.itertuples()
                         }
                         rej_sel = st.selectbox("Select Rejected Loan", list(rej_map))
+                        # DELETE: only rejected applications can be removed (the SQL also checks
+                        # status = 'Rejected').
                         if st.button("Delete Rejected Loan"):
                             ok, msg = execute(
                                 "DELETE FROM loan WHERE loan_id=%s AND status='Rejected'",
@@ -502,6 +533,7 @@ elif page == "Loans":
                 principal = b.number_input("Principal (₹)", min_value=1000.0, value=250000.0, step=10000.0)
                 rate = a.number_input("Interest Rate (% p.a.)", min_value=1.0, max_value=30.0, value=9.0, step=0.25)
                 tenure = b.number_input("Tenure (Months)", min_value=6, max_value=360, value=60, step=6)
+                # INSERT a new loan with status Pending; it is approved or rejected later.
                 if st.form_submit_button("Submit Application"):
                     ok, msg = execute(
                         "INSERT INTO loan (customer_id, branch_id, loan_type, principal, interest_rate, tenure_months, status, applied_on) "
@@ -515,6 +547,8 @@ elif page == "Loans":
         with st.form("loan_payment"):
             lid = st.number_input("Loan ID", min_value=1, step=1, value=1)
             amt = st.number_input("Repayment Amount (₹)", min_value=1.0, value=5000.0, step=500.0)
+            # INSERT into loan_payment. The trigger trg_loan_payment_before_insert rejects
+            # payments on loans that are not Approved.
             if st.form_submit_button("Record Payment"):
                 ok, msg = execute(
                     "INSERT INTO loan_payment (loan_id, amount, paid_on) VALUES (%s, %s, CURDATE())",
@@ -528,6 +562,8 @@ elif page == "Loans":
         p = st.number_input("Principal (₹)", min_value=1000.0, value=500000.0, step=10000.0)
         r = st.number_input("Interest Rate (% per year)", min_value=0.0, value=9.0, step=0.25)
         m = st.number_input("Tenure (months)", min_value=1, value=60, step=6)
+        # The EMI formula lives in the database function fn_loan_emi, so the app and the view
+        # v_active_loans use the same calculation.
         emi_df, emi_err = safe_fetch("SELECT fn_loan_emi(%s, %s, %s) AS emi", (p, r, int(m)))
         if emi_err:
             st.error(emi_err)
@@ -543,6 +579,8 @@ elif page == "Loans":
 # ---------- 7. Reports ----------
 else:
     st.title("Reports")
+    # Each report is one SQL query (JOIN, GROUP BY / HAVING, subqueries, a view, the audit
+    # table); the SQL is shown above the result.
     reports = {
         "Total balance per branch (View)": "SELECT * FROM v_branch_summary",
         "Customers with more than one account (GROUP BY + HAVING)": (

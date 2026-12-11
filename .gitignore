@@ -1,0 +1,19 @@
+# Python virtual environment & bytecode
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+
+# macOS Finder & Office lock files
+.DS_Store
+~$*
+
+# Generated submission archives
+*.zip
+
+# LaTeX build intermediates (keep .tex and .pdf)
+*.aux
+*.log
+*.out
+*.toc
+*.xdv

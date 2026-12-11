@@ -1,0 +1,9 @@
+Place your final screen-recorded project demonstration video in this folder (`BMS_Project/video/`) using the exact filename:
+
+    BMS_Project_Demo.mp4
+
+Recommended specs:
+- Format: MP4 (H.264)
+- Duration: 3 to 5 minutes
+- Follow the script in `../presentation_prep/demo_voiceover_script.md`
+- After saving `BMS_Project_Demo.mp4` here, delete this `PUT_VIDEO_HERE.txt` file (or use the packaging script in the parent directory, which excludes this reminder automatically).
